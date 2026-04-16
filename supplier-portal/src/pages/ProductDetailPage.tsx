@@ -6,8 +6,11 @@ import { Input, Textarea, Select } from '../components/common/Input';
 import { Button } from '../components/common/Button';
 import { StatusBadge } from '../components/common/StatusBadge';
 import { ToastContainer } from '../components/common/Toast';
+import { sharpenImage, upscaleImage, stageInRoom } from '../utils/imageProcessing';
 import type { ProductStatus, ProductCategory } from '../types';
 import './ProductDetailPage.css';
+
+const HF_TOKEN_KEY = 'hot-hf-token';
 
 export const ProductDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -16,6 +19,23 @@ export const ProductDetailPage: React.FC = () => {
   const { toasts, showToast, removeToast } = useToast();
 
   const product = products.find(p => p.id === id);
+
+  // API-nycklar
+  const [hfToken, setHfToken] = useState(() => localStorage.getItem(HF_TOKEN_KEY) ?? '');
+  const [showTokenInput, setShowTokenInput] = useState(false);
+
+  // Bildförbättring (Fix)
+  const [isSharpening, setIsSharpening] = useState(false);
+  const [isUpscaling, setIsUpscaling] = useState(false);
+  const [enhancedImage, setEnhancedImage] = useState<string | null>(null);
+  const [showEnhanced, setShowEnhanced] = useState(false);
+  const [enhanceLabel, setEnhanceLabel] = useState('');
+
+  // Rumsstaging
+  const [roomType, setRoomType] = useState('jakobsdal');
+  const [roomStyle, setRoomStyle] = useState('modern skandinavisk');
+  const [isStaging, setIsStaging] = useState(false);
+  const [stagedImage, setStagedImage] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     productName: '',
@@ -66,6 +86,11 @@ export const ProductDetailPage: React.FC = () => {
     );
   }
 
+  const saveToken = (token: string) => {
+    setHfToken(token);
+    localStorage.setItem(HF_TOKEN_KEY, token);
+  };
+
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
   ) => {
@@ -94,6 +119,76 @@ export const ProductDetailPage: React.FC = () => {
     showToast('Product updated successfully!', 'success');
   };
 
+  // Snabb Canvas-skärpning (offline, ingen API)
+  const handleQuickFix = async () => {
+    setIsSharpening(true);
+    try {
+      const result = await sharpenImage(product.image);
+      setEnhancedImage(result);
+      setShowEnhanced(true);
+      setEnhanceLabel('Canvas-skärpt');
+      showToast('Bild skärpt — granska och spara', 'info');
+    } catch {
+      showToast('Misslyckades med att skärpa bilden', 'error');
+    } finally {
+      setIsSharpening(false);
+    }
+  };
+
+  // AI-uppskaling via Real-ESRGAN (kräver HF-token)
+  const handleAIUpscale = async () => {
+    if (!hfToken) { setShowTokenInput(true); showToast('Ange din Hugging Face API-token först', 'error'); return; }
+    setIsUpscaling(true);
+    try {
+      const result = await upscaleImage(product.image, hfToken);
+      setEnhancedImage(result);
+      setShowEnhanced(true);
+      setEnhanceLabel('AI-uppskalt');
+      showToast('AI-uppskaling klar — granska och spara', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'AI-uppskaling misslyckades', 'error');
+    } finally {
+      setIsUpscaling(false);
+    }
+  };
+
+  const handleSaveEnhanced = () => {
+    if (!enhancedImage) return;
+    updateProduct(product.id, { image: enhancedImage });
+    setEnhancedImage(null);
+    setShowEnhanced(false);
+    showToast('Förbättrad bild sparad!', 'success');
+  };
+
+  // Rumsstaging via Pollinations.ai — ingen nyckel krävs
+  const handleStageInRoom = async () => {
+    setIsStaging(true);
+    try {
+      const result = await stageInRoom(
+        product.image,
+        product.category,
+        product.color,
+        product.material,
+        roomType,
+        roomStyle,
+        hfToken
+      );
+      setStagedImage(result);
+      showToast('Rumsbild genererad!', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Rumsstaging misslyckades', 'error');
+    } finally {
+      setIsStaging(false);
+    }
+  };
+
+  const handleSaveStaged = () => {
+    if (!stagedImage) return;
+    updateProduct(product.id, { image: stagedImage });
+    setStagedImage(null);
+    showToast('Rumsbild sparad som produktbild!', 'success');
+  };
+
   const handleArchive = () => {
     if (window.confirm('Are you sure you want to archive this product?')) {
       updateProduct(product.id, { status: 'Archived' });
@@ -101,6 +196,8 @@ export const ProductDetailPage: React.FC = () => {
       navigate('/admin');
     }
   };
+
+  const displayImage = showEnhanced && enhancedImage ? enhancedImage : product.image;
 
   return (
     <div className="product-detail-page">
@@ -119,9 +216,153 @@ export const ProductDetailPage: React.FC = () => {
       <div className="container">
         <div className="detail-container">
           <div className="detail-sidebar">
+
+            {/* ── Produktbild ── */}
             <div className="product-image-section">
-              <img src={product.image} alt={product.productName} className="product-detail-image" />
+              <img src={displayImage} alt={product.productName} className="product-detail-image" />
+              {enhancedImage && (
+                <div className="enhance-badge">{enhanceLabel}</div>
+              )}
             </div>
+
+            {/* ── API-nycklar ── */}
+            <div className="ai-token-section">
+              <button
+                className="token-toggle"
+                onClick={() => setShowTokenInput(p => !p)}
+              >
+                API-nyckel (HuggingFace)
+                <span className={`token-indicator ${hfToken ? 'active' : ''}`} />
+              </button>
+              {showTokenInput && (
+                <div className="token-input-group">
+                  <label className="token-label">HF-token (AI-uppskala &amp; Rumsstaging)</label>
+                  <input
+                    type="password"
+                    className="token-input"
+                    placeholder="hf_xxxxxxxxxxxxxxxxxxxx"
+                    value={hfToken}
+                    onChange={e => saveToken(e.target.value)}
+                  />
+                  <p className="token-hint">
+                    huggingface.co → Settings → Access Tokens → New token (Read)
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* ── Funktion 1: Bildförbättring ── */}
+            <div className="ai-panel">
+              <h3 className="ai-panel-title">Bildförbättring</h3>
+
+              <div className="image-actions">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleQuickFix}
+                  disabled={isSharpening || isUpscaling}
+                >
+                  {isSharpening ? 'Bearbetar...' : 'Snabbskärpning'}
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={handleAIUpscale}
+                  disabled={isSharpening || isUpscaling}
+                >
+                  {isUpscaling ? 'AI arbetar...' : 'AI-uppskala'}
+                </Button>
+              </div>
+
+              {enhancedImage && (
+                <div className="image-actions">
+                  <Button variant="ghost" size="sm" onClick={() => setShowEnhanced(p => !p)}>
+                    {showEnhanced ? 'Visa original' : 'Visa förbättrad'}
+                  </Button>
+                  <Button variant="primary" size="sm" onClick={handleSaveEnhanced}>
+                    Spara bild
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => { setEnhancedImage(null); setShowEnhanced(false); }}>
+                    Avbryt
+                  </Button>
+                </div>
+              )}
+
+              <p className="ai-panel-hint">
+                Snabbskärpning: offline, omedelbar.<br />
+                AI-uppskala: Real-ESRGAN 4×, kräver token.
+              </p>
+            </div>
+
+            {/* ── Funktion 2: Rumsstaging ── */}
+            <div className="ai-panel">
+              <h3 className="ai-panel-title">Rumsstaging</h3>
+
+              <div className="staging-controls">
+                <label className="staging-label">Rumstyp</label>
+                <select
+                  className="staging-select"
+                  value={roomType}
+                  onChange={e => setRoomType(e.target.value)}
+                >
+                    <optgroup label="HoT-miljöer">
+                    <option value="jakobsdal">Jakobsdal</option>
+                  </optgroup>
+                  <optgroup label="Genererade rum">
+                    <option value="vardagsrum">Vardagsrum</option>
+                    <option value="sovrum">Sovrum</option>
+                    <option value="matsal">Matsal</option>
+                    <option value="kontor">Kontor</option>
+                    <option value="hall">Hall</option>
+                  </optgroup>
+                </select>
+
+                <label className="staging-label">Stil</label>
+                <select
+                  className="staging-select"
+                  value={roomStyle}
+                  onChange={e => setRoomStyle(e.target.value)}
+                >
+                  <option value="modern skandinavisk">Modern Skandinavisk</option>
+                  <option value="minimalistisk">Minimalistisk</option>
+                  <option value="industriell">Industriell</option>
+                  <option value="bohemisk">Bohemisk</option>
+                  <option value="klassisk">Klassisk</option>
+                  <option value="japansk zen">Japansk Zen</option>
+                </select>
+              </div>
+
+              <Button
+                variant="primary"
+                size="sm"
+                fullWidth
+                onClick={handleStageInRoom}
+                disabled={isStaging}
+              >
+                {isStaging ? 'Genererar rumsbild...' : 'Generera rumsbild'}
+              </Button>
+
+              {stagedImage && (
+                <div className="staged-result">
+                  <img src={stagedImage} alt="Genererad rumsbild" className="staged-image" />
+                  <div className="image-actions">
+                    <Button variant="primary" size="sm" onClick={handleSaveStaged}>
+                      Använd som produktbild
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => setStagedImage(null)}>
+                      Kasta
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <p className="ai-panel-hint">
+                Jakobsdal: AI-genererad via Gemini — korrekt ljus, skuggor och perspektiv.<br />
+                Övriga rum: offline canvas-compositing.
+              </p>
+            </div>
+
+            {/* ── Metadata ── */}
             <div className="product-meta-section">
               <div className="meta-item">
                 <span className="meta-label">Supplier:</span>
